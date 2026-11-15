@@ -4,6 +4,74 @@ Prototipe Tugas Akhir monitoring paket data seluler dengan target integrasi A767
 
 Dashboard memakai `DEMO_MODE=True` sebagai penanda tahap prototipe. Banner, kartu, grafik, dan riwayat diberi label demo; status Online pada data uji tidak ditampilkan sebagai bukti koneksi hardware. Refresh hanya membaca API dan tidak mengirim perintah ke modem. Flag ini tidak membuat data baru atau mengubah database. `SIMULATION` tetap khusus untuk server simulasi dengan database sementara terpisah. Ubah `DEMO_MODE` menjadi `False` hanya setelah integrasi hardware dan sumber pengukuran telah diverifikasi.
 
+## Alur sistem
+
+### Yang sudah berjalan: aplikasi utama
+
+```text
+Pengguna
+   │ membuka dashboard atau meminta refresh
+   ▼
+Browser dashboard
+   │ GET /api/node/latest
+   │ GET /api/node/history
+   ▼
+Flask API (app.py, port 5000)
+   │ membaca data node yang dikonfigurasi
+   ▼
+SQLite (monitoring.sqlite3)
+   │ mengembalikan data terbaru dan riwayat
+   ▼
+Flask API
+   │ mengirim respons JSON
+   ▼
+Browser dashboard
+   └─ menampilkan status, operator, kuota, sinyal, dan riwayat
+```
+
+Dashboard hanya membaca API. Refresh browser tidak mengirim data ke database dan tidak menjalankan AT Command atau USSD. Database terisi ketika pengirim mengirim `POST /api/node/update` dengan token yang valid. Saat ini belum ada firmware ESP32 yang mengirim data ke endpoint tersebut; data yang tampil masih data uji/prototipe, bukan hasil modem.
+
+### Simulasi: jalur terpisah
+
+```text
+Simulator (simulator.py)
+   │ HTTP lokal
+   ▼
+Server simulasi (port 5001)
+   │ menyimpan data sintetis
+   ▼
+Database sementara
+   │ dibaca oleh
+   ▼
+Halaman simulasi
+```
+
+Simulator memakai node dan database sementara sendiri. Data simulasi tidak masuk ke server aplikasi port 5000 maupun `monitoring.sqlite3`. Halaman simulasi memberi label bahwa data bukan hasil pengukuran perangkat.
+
+### Rancangan integrasi perangkat: belum berjalan
+
+```text
+A7670E
+   │ AT Command dan USSD melalui UART
+   ▼
+ESP32 WROVER
+   │ memproses respons modem dan mengirim telemetri
+   │ melalui WiFi/HTTP
+   ▼
+Flask API (app.py)
+   │ validasi payload dan simpan snapshot
+   ▼
+SQLite (monitoring.sqlite3)
+   │ data terbaru dan riwayat
+   ▼
+Flask API
+   │ respons JSON
+   ▼
+Browser dashboard
+```
+
+Alur perangkat di atas masih rancangan. Komunikasi ESP32–A7670E dan pengiriman data perangkat ke backend belum terintegrasi di repository. Pengambilan kuota melalui USSD dan parsing otomatis juga belum selesai; jangan menganggap nilai kuota di dashboard sebagai hasil aktual modem.
+
 ## Integrasi desain Stitch — 1 November 2026
 
 Dashboard memakai tema terang dengan sidebar responsif. Layout export Stitch diadaptasi ke Jinja dan CSS lokal; tidak memerlukan Tailwind CDN, Google Fonts, atau build frontend. Empat kartu utama, grafik, riwayat, refresh 10 detik, format WIB, serta penanganan data kosong/error memakai API yang sudah ada. Refresh tampilan hanya membaca data dan tidak mengirim AT Command/USSD.
@@ -12,7 +80,7 @@ Panel yang belum memiliki data backend (suhu, tegangan, uptime, log AT, konfigur
 
 Sidebar menetap mulai 1024 px; di bawahnya menjadi drawer dengan Escape, backdrop, dan navigasi keyboard. Grid kartu memakai 1/2/4 kolom pada lebar <640 / 640–1279 / ≥1280 px. Riwayat menjadi kartu di bawah 768 px. Aset UI lokal dan font sistem tetap bekerja tanpa internet.
 
-Panduan bertahap HTML → CSS → JavaScript → Flask, cara menjalankan simulator, serta rollback tampilan tersedia di `BELAJAR.md`. Backup source sebelum integrasi dan snapshot SQLite konsisten: `D:\Ariel 24_TA\QuotaNode_TA_backups\stitch-20261101-124629`. Referensi Stitch terpisah: `D:\Ariel 24_TA\stitch_quotanode_reference\20261101-124629`. Gunakan simulator untuk mencoba skenario data tanpa menulis database project.
+Panduan bertahap HTML → CSS → JavaScript → Flask, cara menjalankan simulator, serta pemulihan tampilan tersedia di `BELAJAR.md`. Backup source sebelum integrasi dan snapshot SQLite: `D:\Ariel 24_TA\QuotaNode_TA_backups\stitch-20261101-124629`. Referensi Stitch terpisah: `D:\Ariel 24_TA\stitch_quotanode_reference\20261101-124629`. Simulator memakai server dan database sementara terpisah; skenario simulasi tidak menulis database project.
 
 ## Teknologi dan struktur
 

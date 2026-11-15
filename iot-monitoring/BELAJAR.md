@@ -4,7 +4,7 @@ Desain Stitch sudah diadaptasi menjadi HTML, CSS, dan JavaScript biasa. Flask te
 
 ## 1. HTML: menempatkan data
 
-Buka `templates/index.html`. Sidebar, header, empat kartu, grafik, riwayat, dan panduan ada di file ini. Bentuk visual mengikuti export Stitch, sedangkan angka statis export sudah dihapus.
+Buka `templates/index.html`. File ini menyusun sidebar, header, empat kartu, wadah grafik, riwayat, dan panduan. Grafiknya digambar oleh JavaScript dari data riwayat API. Bentuk visual mengikuti export Stitch, sedangkan angka statis dari export sudah dihapus.
 
 ```html
 <p id="quota" class="quota-value is-unknown">Memuat…</p>
@@ -27,7 +27,7 @@ Buka `static/css/style.css`. Variabel di `:root` menyimpan warna utama:
 }
 ```
 
-Semua aset UI lokal: tidak ada Tailwind CDN, Google Fonts, atau build frontend tambahan. Font memakai Inter atau JetBrains Mono jika sudah tersedia di komputer, dengan font sistem sebagai cadangan.
+Semua aset UI bersumber lokal. Tidak ada Tailwind CDN, Google Fonts, atau proses build frontend. Teks biasa memakai font sistem; JetBrains Mono hanya menjadi pilihan untuk teks monospace jika tersedia.
 
 Grid kartu menjadi dua kolom mulai 640 px dan empat kolom mulai 1280 px. Sidebar menetap mulai 1024 px; di bawahnya menjadi drawer. Riwayat memakai kartu di bawah 768 px dan tabel yang dapat digeser pada layar lebih lebar.
 
@@ -87,7 +87,7 @@ Untuk membaca database project yang sudah ada:
 .\.venv\Scripts\python.exe -B app.py
 ```
 
-Buka `http://127.0.0.1:5000/`. Gunakan server simulasi untuk menguji kiriman data. Jangan mengirim data contoh ke database project.
+Buka `http://127.0.0.1:5000/`. Server aplikasi pada port 5000 membaca database project. Simulator berjalan sebagai server terpisah pada port 5001 dan memakai database sementara sendiri. Data dari simulator tidak muncul di aplikasi port 5000; gunakan halaman simulator untuk melihat skenarionya. Jangan kirim data contoh ke database project.
 
 ## 5. Pengujian dan pemulihan tampilan
 
@@ -98,8 +98,8 @@ node --test test_dashboard.cjs
 git diff --check
 ```
 
-Backup sebelum integrasi berada di `D:\Ariel 24_TA\QuotaNode_TA_backups\stitch-20261101-124629`. Folder `source` berisi salinan source saat itu dan snapshot SQLite konsisten; `manifest.json` mencatat hash awal. `changes.patch` mencatat perubahan Git yang sudah ada sebelum integrasi.
+Backup sebelum integrasi tersedia di `D:\Ariel 24_TA\QuotaNode_TA_backups\stitch-20261101-124629`. Folder `source` berisi salinan source saat itu dan snapshot SQLite; `manifest.json` mencatat hash awal, sedangkan `changes.patch` mencatat perubahan Git sebelum integrasi.
 
-Untuk memulihkan tampilan, hentikan server, lalu salin kembali tiga file dari `source\iot-monitoring`: `templates\index.html`, `static\css\style.css`, dan `static\js\script.js`. Jalankan server lagi dan reload browser. Pertahankan database aktif agar data baru yang masuk setelah backup tetap tersimpan. Snapshot database dipulihkan hanya jika memang sedang melakukan pemulihan data tersendiri.
+Untuk memulihkan tampilan, hentikan server, lalu salin tiga file dari `source\iot-monitoring`: `templates\index.html`, `static\css\style.css`, dan `static\js\script.js`. Jalankan server lagi dan muat ulang browser. Jangan pulihkan database sebagai bagian dari pemulihan tampilan; database aktif mungkin sudah berisi data yang masuk setelah backup.
 
-Export Stitch asli tetap berada di ZIP semula. Referensi hasil ekstraknya berada di `D:\Ariel 24_TA\stitch_quotanode_reference\20261101-124629`.
+Referensi hasil ekstraksi Stitch tersedia di `D:\Ariel 24_TA\stitch_quotanode_reference\20261101-124629`.
