@@ -515,6 +515,37 @@ body[data-demo-mode="true"] .mode-label {
   font-weight: 500;
 }
 
+.source-switcher {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 2px;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  gap: 2px;
+}
+
+.source-btn {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background .15s ease, color .15s ease;
+}
+
+.source-btn:hover {
+  color: var(--ink);
+}
+
+.source-btn.is-active {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 1px 2px #0f172a0f;
+}
+
 .dashboard-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

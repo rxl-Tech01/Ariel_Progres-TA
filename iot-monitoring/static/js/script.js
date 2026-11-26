@@ -3,8 +3,19 @@ const REFRESH_INTERVAL_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 9_000;
 const HISTORY_LIMIT = 10;
 
-// Label demo tetap berlaku meskipun data uji melaporkan status Online.
-const demoMode = document.body?.dataset.demoMode !== "false";
+// Label demo tetap berlaku saat DEMO_MODE / server simulator aktif.
+const demoMode = document.body?.dataset.demoMode === "true";
+const simulationServer = document.body?.dataset.simulationServer === "true";
+
+let currentSource =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location?.search || "").get("source") === "simulation"
+    ? "simulation"
+    : "hardware";
+
+function isSimView() {
+  return demoMode || simulationServer || currentSource === "simulation";
+}
 
 const wibFormatter = new Intl.DateTimeFormat("id-ID", {
   timeZone: "Asia/Jakarta",
@@ -21,15 +32,34 @@ let refreshing = false;
 let hasRenderedData = false;
 let lastHistoryJSON = null;
 
-// 2. Format waktu, label demo, dan indikator status
+// 2. Format waktu, kuota, label mode, dan indikator status
 function formatTime(value) {
-  return value === null
+  return value === null || value === undefined
     ? "Belum diketahui"
     : `${wibFormatter.format(new Date(value))} WIB`;
 }
 
+function formatQuota(quota) {
+  if (quota === null || quota === undefined || !Number.isFinite(quota)) {
+    return "Belum diketahui";
+  }
+  return Number.isInteger(quota)
+    ? `${quota.toFixed(1)} GB`
+    : `${parseFloat(quota.toFixed(3))} GB`;
+}
+
+function normalizeSignalDbm(raw) {
+  if (!Number.isFinite(raw) || raw === 99) {
+    return null;
+  }
+  if (raw >= 0 && raw <= 31) {
+    return -113 + 2 * raw;
+  }
+  return raw;
+}
+
 function quotaAge(checkedAt, serverTime) {
-  if (checkedAt === null) {
+  if (checkedAt === null || checkedAt === undefined) {
     return "Belum ada waktu cek sukses yang diketahui.";
   }
 
@@ -57,45 +87,53 @@ function checkLabel(status) {
     unknown: "Belum diketahui",
     success: "Berhasil",
     failed: "Gagal"
-  }[status];
+  }[status] ?? "Belum diketahui";
 
-  return demoMode && status !== "unknown" ? `${label} (simulasi)` : label;
+  return isSimView() && status !== "unknown" ? `${label} (simulasi)` : label;
 }
 
 function deviceLabel(status) {
-  if (demoMode) {
+  if (isSimView()) {
     return {
-      Unknown: "Belum diketahui",
+      Unknown: "Belum ada data simulasi",
       Online: "Online (simulasi)",
       Offline: "Offline (simulasi)"
-    }[status];
+    }[status] ?? "Belum ada data simulasi";
   }
 
   return {
-    Unknown: "Belum diketahui",
-    Online: "Terhubung",
-    Offline: "Tidak terhubung"
-  }[status];
+    Unknown: "Belum pernah menerima data",
+    Online: "Online",
+    Offline: "Offline"
+  }[status] ?? "Belum pernah menerima data";
 }
 
 function signalLevel(data) {
-  if (data.status !== "Online" || !Number.isFinite(data.signal)) {
+  const dbm = normalizeSignalDbm(data.signal);
+  if (data.status !== "Online" || dbm === null) {
     return 0;
   }
-  if (data.signal >= -80) {
+  if (dbm >= -80) {
     return 4;
   }
-  if (data.signal >= -90) {
+  if (dbm >= -90) {
     return 3;
   }
-  if (data.signal >= -100) {
+  if (dbm >= -100) {
     return 2;
   }
   return 1;
 }
 
 function signalText(data) {
-  return signalLevel(data) ? `${data.signal} dBm` : "Tidak tersedia";
+  const dbm = normalizeSignalDbm(data.signal);
+  if (data.status !== "Online" || dbm === null) {
+    return "Tidak tersedia";
+  }
+  if (data.signal >= 0 && data.signal <= 31) {
+    return `${dbm} dBm (CSQ ${data.signal})`;
+  }
+  return `${dbm} dBm`;
 }
 
 function statusClass(status) {
@@ -113,13 +151,13 @@ function checkClass(status) {
     success: "success",
     failed: "danger",
     unknown: "secondary"
-  }[status];
+  }[status] ?? "secondary";
 
   return `badge text-bg-${color}`;
 }
 
 function quotaStatus(quota) {
-  if (quota === null) {
+  if (quota === null || quota === undefined) {
     return { label: "Belum diketahui", color: "secondary" };
   }
   if (quota > 2) {
@@ -132,7 +170,7 @@ function quotaStatus(quota) {
 }
 
 function quotaCheckMessage(status) {
-  if (demoMode) {
+  if (isSimView()) {
     return "Hasil skenario pengujian, belum ada cek kuota melalui modem.";
   }
   if (status === "failed") {
@@ -144,7 +182,108 @@ function quotaCheckMessage(status) {
   return "Belum ada hasil cek kuota yang terkonfirmasi.";
 }
 
-// 3. Validasi dan pengambilan data API
+// 3. Validasi, normalisasi, dan pengambilan data API
+function mapDeviceStatus(rawStatus, hasData) {
+  if (!hasData || rawStatus === "no_data" || rawStatus === "Unknown") {
+    return "Unknown";
+  }
+  if (rawStatus === "online" || rawStatus === "Online") {
+    return "Online";
+  }
+  if (rawStatus === "offline" || rawStatus === "Offline") {
+    return "Offline";
+  }
+  return "Unknown";
+}
+
+function computeObservationStatus(receivedAt, serverTime, timeoutSec = 180) {
+  if (!receivedAt || !serverTime) {
+    return "Offline";
+  }
+  const age = (Date.parse(serverTime) - Date.parse(receivedAt)) / 1000;
+  return Number.isFinite(age) && age >= 0 && age <= timeoutSec ? "Online" : "Offline";
+}
+
+function normalizeLatestData(raw, statusResp = null) {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Format data node tidak valid.");
+  }
+
+  // Format lama /api/node/latest (simulator.py)
+  if ("nodeId" in raw) {
+    return {
+      ...raw,
+      temperature: raw.temperature ?? null,
+      humidity: raw.humidity ?? null,
+      source: demoMode ? "simulation" : "hardware"
+    };
+  }
+
+  // Format Fase 2 /api/data/latest + /api/status
+  const hasData = Boolean(raw.has_data);
+  let status = mapDeviceStatus(raw.device_status, hasData);
+
+  if (currentSource === "hardware" && statusResp?.device) {
+    status = mapDeviceStatus(statusResp.device.status, statusResp.device.status !== "no_data");
+  } else if (currentSource === "simulation") {
+    const timeoutSec = statusResp?.heartbeat_timeout_seconds ?? 180;
+    status = hasData
+      ? computeObservationStatus(raw.received_at, raw.server_time, timeoutSec)
+      : "Unknown";
+  }
+
+  return {
+    nodeId: raw.device_id ?? "QuotaNode-01",
+    hasData,
+    status,
+    provider: raw.operator ?? null,
+    quota: raw.quota ?? null,
+    signal: raw.signal ?? null,
+    expiredDate: raw.expired_date ?? null,
+    received_at: raw.received_at ?? null,
+    heartbeat_at: raw.received_at ?? null,
+    quota_checked_at: raw.quota_checked_at ?? null,
+    quota_check_status: raw.quota_status ?? "unknown",
+    temperature: raw.temperature ?? null,
+    humidity: raw.humidity ?? null,
+    source: raw.source ?? currentSource,
+    server_time: raw.server_time
+  };
+}
+
+function normalizeHistoryData(raw, timeoutSec = 180) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.readings)) {
+    throw new Error("Format riwayat tidak valid.");
+  }
+
+  // Format lama /api/node/history
+  if ("nodeId" in raw) {
+    return raw;
+  }
+
+  const serverTime = raw.server_time;
+  return {
+    nodeId: raw.device_id ?? "QuotaNode-01",
+    server_time: serverTime,
+    readings: raw.readings.map(r => ({
+      nodeId: r.device_id ?? raw.device_id ?? "QuotaNode-01",
+      hasData: true,
+      status_at_observation: computeObservationStatus(r.received_at, serverTime, timeoutSec),
+      provider: r.operator ?? null,
+      quota: r.quota ?? null,
+      signal: r.signal ?? null,
+      expiredDate: r.expired_date ?? null,
+      received_at: r.received_at ?? null,
+      heartbeat_at: r.received_at ?? null,
+      quota_checked_at: r.quota_checked_at ?? null,
+      quota_check_status: r.quota_status ?? "unknown",
+      temperature: r.temperature ?? null,
+      humidity: r.humidity ?? null,
+      source: r.source ?? currentSource
+    }))
+  };
+}
+
 function validateNodeData(data) {
   if (
     !data ||
@@ -167,10 +306,10 @@ function validateNodeData(data) {
   }
 }
 
-function validateHistoryData(history, nodeId) {
+function validateHistoryData(history) {
   if (
     !history ||
-    history.nodeId !== nodeId ||
+    typeof history.nodeId !== "string" ||
     !Array.isArray(history.readings) ||
     history.readings.length > HISTORY_LIMIT ||
     typeof history.server_time !== "string" ||
@@ -186,7 +325,7 @@ function validateHistoryData(history, nodeId) {
       server_time: history.server_time
     });
 
-    if (reading.nodeId !== nodeId || !reading.hasData || reading.received_at === null) {
+    if (!reading.hasData || reading.received_at === null) {
       throw new Error("Observasi riwayat tidak valid.");
     }
   }
@@ -201,7 +340,6 @@ async function getNodeData(path, signal) {
 }
 
 // 4. Pembuat elemen DOM dan SVG
-// textContent menjaga data API tetap ditampilkan sebagai teks.
 function textElement(tag, value, className = "") {
   const element = document.createElement(tag);
   element.textContent = value;
@@ -221,19 +359,50 @@ function svgElement(tag, attributes, value) {
 }
 
 // 5. Kartu ringkasan dashboard
+function syncSourceChrome() {
+  const sim = isSimView();
+  const badge = document.getElementById("mode-badge");
+  if (badge) {
+    badge.textContent = demoMode ? "DEMO · DATA DUMMY" : sim ? "SIMULASI · DATA UJI" : "HARDWARE";
+  }
+
+  const notice = document.getElementById("simulation-notice");
+  if (notice) {
+    notice.hidden = !sim;
+  }
+
+  const rule = document.getElementById("connection-rule");
+  if (rule) {
+    rule.textContent = sim ? "Data uji terisolasi" : "Heartbeat ≤ 180 dtk";
+  }
+
+  const hwBtn = document.getElementById("source-hardware");
+  const simBtn = document.getElementById("source-simulation");
+  if (hwBtn && simBtn) {
+    hwBtn.classList?.toggle?.("is-active", currentSource === "hardware");
+    simBtn.classList?.toggle?.("is-active", currentSource === "simulation");
+  }
+}
+
 function renderDashboard(data) {
+  syncSourceChrome();
   const level = signalLevel(data);
+  const sim = isSimView();
   const values = {
     "node-id": data.nodeId,
-    "device-status": demoMode ? "Hardware belum terhubung"
-      : data.hasData ? deviceLabel(data.status)
-      : "Belum ada data",
+    "device-status": demoMode
+      ? "Hardware belum terhubung"
+      : data.hasData
+      ? deviceLabel(data.status)
+      : sim
+      ? "Belum ada data simulasi"
+      : "Belum pernah menerima data",
     provider: data.provider ?? "Belum diketahui",
     signal: signalText(data),
     "signal-label": level
       ? `${["", "Sangat lemah", "Lemah", "Sedang", "Kuat"][level]} · ${level}/4 bar`
       : "0/4 bar · Sinyal tidak tersedia",
-    quota: data.quota === null ? "Belum diketahui" : `${data.quota.toFixed(1)} GB`,
+    quota: formatQuota(data.quota),
     expiry: data.expiredDate ?? "Belum diketahui",
     "last-update": data.received_at === null ? "Belum ada data" : formatTime(data.received_at),
     "check-status": checkLabel(data.quota_check_status),
@@ -242,14 +411,33 @@ function renderDashboard(data) {
     "quota-age": quotaAge(data.quota_checked_at, data.server_time)
   };
 
-  // ID HTML menjadi penghubung: data.quota -> elemen dengan id="quota".
   for (const [id, value] of Object.entries(values)) {
-    document.getElementById(id).textContent = value;
+    const el = document.getElementById(id);
+    if (el) {
+      el.textContent = value;
+    }
+  }
+
+  // Suhu & kelembapan opsional (hanya ditampilkan jika tersedia)
+  const tempRow = document.getElementById("temp-row");
+  const tempEl = document.getElementById("temperature");
+  if (tempRow && tempEl) {
+    const hasTemp = Number.isFinite(data.temperature);
+    tempRow.hidden = !hasTemp;
+    tempEl.textContent = hasTemp ? `${data.temperature.toFixed(1)} °C` : "—";
+  }
+
+  const humRow = document.getElementById("hum-row");
+  const humEl = document.getElementById("humidity");
+  if (humRow && humEl) {
+    const hasHum = Number.isFinite(data.humidity);
+    humRow.hidden = !hasHum;
+    humEl.textContent = hasHum ? `${data.humidity.toFixed(0)} %` : "—";
   }
 
   const quotaBadge = document.getElementById("quota-status");
   const quotaState = quotaStatus(data.quota);
-  quotaBadge.textContent = demoMode && data.quota !== null
+  quotaBadge.textContent = sim && data.quota !== null
     ? `${quotaState.label} (contoh)`
     : quotaState.label;
   quotaBadge.className = `badge text-bg-${quotaState.color}`;
@@ -268,7 +456,6 @@ function renderDashboard(data) {
 
 // 6. Riwayat observasi: tabel desktop dan kartu mobile
 function renderHistory(history) {
-  // Polling dengan riwayat sama tidak membangun ulang DOM, agar fokus/detail tetap terbuka.
   const historyJSON = JSON.stringify(history);
   if (historyJSON === lastHistoryJSON) {
     return;
@@ -282,7 +469,9 @@ function renderHistory(history) {
     const cell = document.createElement("td");
     cell.colSpan = 9;
     cell.className = "empty-cell";
-    cell.textContent = "Belum ada riwayat untuk node ini.";
+    cell.textContent = isSimView()
+      ? "Belum ada riwayat simulasi."
+      : "Belum ada riwayat untuk node ini.";
     const row = document.createElement("tr");
     row.appendChild(cell);
     body.appendChild(row);
@@ -290,13 +479,18 @@ function renderHistory(history) {
 
   for (const reading of history) {
     const row = document.createElement("tr");
+    const dbm = normalizeSignalDbm(reading.signal);
+    const sigStr = dbm === null
+      ? "Belum diketahui"
+      : (reading.signal >= 0 && reading.signal <= 31 ? `${dbm} dBm (CSQ ${reading.signal})` : `${dbm} dBm`);
+
     const values = [
       formatTime(reading.received_at),
       reading.nodeId,
       deviceLabel(reading.status_at_observation),
       reading.provider ?? "Belum diketahui",
-      reading.signal === null ? "Belum diketahui" : `${reading.signal} dBm`,
-      reading.quota === null ? "Belum diketahui" : `${reading.quota.toFixed(1)} GB`,
+      sigStr,
+      formatQuota(reading.quota),
       checkLabel(reading.quota_check_status),
       formatTime(reading.quota_checked_at),
       reading.expiredDate ?? "Belum diketahui"
@@ -346,10 +540,7 @@ function renderMobileHistory(history) {
     const header = document.createElement("div");
     header.className = "history-card-head";
     header.appendChild(textElement("p", formatTime(reading.received_at), "history-card-time"));
-    header.appendChild(textElement("p",
-      reading.quota === null ? "Belum diketahui" : `${reading.quota.toFixed(1)} GB`,
-      "history-card-quota"
-    ));
+    header.appendChild(textElement("p", formatQuota(reading.quota), "history-card-quota"));
     card.appendChild(header);
 
     const statuses = document.createElement("div");
@@ -376,14 +567,24 @@ function renderMobileHistory(history) {
     detail.open = openReadings.has(detail.dataset.reading);
     detail.appendChild(textElement("summary", "Detail observasi"));
 
-    const fields = document.createElement("dl");
-    for (const [label, value] of [
+    const dbm = normalizeSignalDbm(reading.signal);
+    const sigStr = dbm === null ? "Belum diketahui" : `${dbm} dBm`;
+    const detailRows = [
       ["Node", reading.nodeId],
       ["Operator", reading.provider ?? "Belum diketahui"],
-      ["Sinyal", reading.signal === null ? "Belum diketahui" : `${reading.signal} dBm`],
+      ["Sinyal", sigStr],
       ["Cek sukses (WIB)", formatTime(reading.quota_checked_at)],
       ["Masa aktif", reading.expiredDate ?? "Belum diketahui"]
-    ]) {
+    ];
+    if (Number.isFinite(reading.temperature)) {
+      detailRows.push(["Suhu", `${reading.temperature.toFixed(1)} °C`]);
+    }
+    if (Number.isFinite(reading.humidity)) {
+      detailRows.push(["Kelembapan", `${reading.humidity.toFixed(0)} %`]);
+    }
+
+    const fields = document.createElement("dl");
+    for (const [label, value] of detailRows) {
       fields.appendChild(textElement("dt", label));
       fields.appendChild(textElement("dd", value));
     }
@@ -397,15 +598,15 @@ function renderMobileHistory(history) {
 // 7. Pengolahan seri dan grafik telemetri
 function trendSeries(history, key) {
   const seen = new Set();
-  const readings = history.filter(reading =>
-    Number.isFinite(reading[key]) &&
-    (key !== "quota" || reading.quota_checked_at !== null)
-  );
+  const readings = history.filter(reading => {
+    const val = key === "signal" ? normalizeSignalDbm(reading.signal) : reading[key];
+    return Number.isFinite(val) && (key !== "quota" || reading.quota_checked_at !== null);
+  });
 
   return readings
     .map(reading => ({
       time: key === "quota" ? reading.quota_checked_at : reading.received_at,
-      value: reading[key]
+      value: key === "signal" ? normalizeSignalDbm(reading.signal) : reading[key]
     }))
     .sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
     .filter(point => {
@@ -422,7 +623,6 @@ function renderTrends(history) {
     const series = trendSeries(history, key);
     const chart = document.getElementById(`${key}-chart`);
     chart.replaceChildren();
-    // SVG tidak memiliki properti hidden yang merefleksikan atribut HTML.
     chart.toggleAttribute("hidden", series.length === 0);
     document.getElementById(`${key}-chart-empty`).hidden = series.length > 0;
     document.getElementById(`${key}-chart-start`).textContent = series.length
@@ -440,7 +640,6 @@ function renderTrends(history) {
     const low = Math.min(...values);
     const high = Math.max(...values);
 
-    // Normalisasi menghindari overflow untuk angka API yang sangat besar.
     const scale = Math.max(Math.abs(low), Math.abs(high), 1);
     const range = high / scale - low / scale;
     const start = Date.parse(series[0].time);
@@ -497,7 +696,7 @@ function renderTrends(history) {
         class: "chart-point"
       });
       circle.appendChild(svgElement("title", {},
-        `${formatTime(point.time)} · ${point.value} ${key === "quota" ? "GB" : "dBm"}${demoMode ? " (data dummy)" : ""}`
+        `${formatTime(point.time)} · ${point.value} ${key === "quota" ? "GB" : "dBm"}${isSimView() ? " (data simulasi)" : ""}`
       ));
       chart.appendChild(circle);
     }
@@ -513,11 +712,16 @@ function buildRefreshMessage(data) {
       ? "Menampilkan data dummy. Hardware belum terhubung."
       : "Belum ada data uji tersimpan. Hardware belum terhubung."
     );
+  } else if (currentSource === "simulation") {
+    notices.push(data.hasData
+      ? "Menampilkan data simulasi (terpisah dari data hardware aktual)."
+      : "Belum ada data simulasi tersimpan."
+    );
   } else if (!data.hasData) {
-    notices.push("Belum ada data untuk node ini.");
+    notices.push("Belum pernah menerima data dari perangkat hardware.");
   } else {
     if (data.status === "Offline") {
-      notices.push("Perangkat tidak terhubung atau waktu kabar terakhir belum diketahui. Data terakhir mungkin usang.");
+      notices.push("Perangkat tidak terhubung atau melewati batas heartbeat 180 detik. Data terakhir mungkin usang.");
     }
     if (data.quota_check_status === "failed") {
       notices.push(data.quota_checked_at === null
@@ -535,7 +739,6 @@ function buildRefreshMessage(data) {
 }
 
 async function refreshData() {
-  // Alur: GET API -> validasi JSON -> isi kartu dan riwayat. Tidak menulis database.
   if (refreshing) {
     return;
   }
@@ -548,16 +751,36 @@ async function refreshData() {
 
   button.disabled = true;
   message.classList.remove("is-error");
-  message.textContent = demoMode
-    ? "Memperbarui tampilan data dummy…"
+  message.textContent = isSimView()
+    ? "Memperbarui tampilan data simulasi…"
     : "Mengambil data node…";
 
   try {
-    const data = await getNodeData("/api/node/latest", controller.signal);
-    validateNodeData(data);
+    let data;
+    let history;
 
-    const history = await getNodeData("/api/node/history", controller.signal);
-    validateHistoryData(history, data.nodeId);
+    if (simulationServer) {
+      const rawLatest = await getNodeData("/api/node/latest", controller.signal);
+      data = normalizeLatestData(rawLatest);
+      validateNodeData(data);
+
+      const rawHistory = await getNodeData("/api/node/history", controller.signal);
+      history = normalizeHistoryData(rawHistory);
+      validateHistoryData(history);
+    } else {
+      const [statusResp, rawLatest, rawHistory] = await Promise.all([
+        getNodeData("/api/status", controller.signal),
+        getNodeData(`/api/data/latest?source=${currentSource}`, controller.signal),
+        getNodeData(`/api/data/history?source=${currentSource}&limit=${HISTORY_LIMIT}`, controller.signal)
+      ]);
+
+      data = normalizeLatestData(rawLatest, statusResp);
+      validateNodeData(data);
+
+      const timeoutSec = statusResp?.heartbeat_timeout_seconds ?? 180;
+      history = normalizeHistoryData(rawHistory, timeoutSec);
+      validateHistoryData(history);
+    }
 
     renderDashboard(data);
     renderHistory(history.readings);
@@ -575,8 +798,27 @@ async function refreshData() {
   }
 }
 
+function switchSource(nextSource) {
+  if (simulationServer || !["hardware", "simulation"].includes(nextSource) || nextSource === currentSource) {
+    return;
+  }
+  currentSource = nextSource;
+  lastHistoryJSON = null;
+  hasRenderedData = false;
+  if (typeof window !== "undefined" && window.history?.replaceState) {
+    const url = new URL(window.location.href);
+    if (nextSource === "hardware") {
+      url.searchParams.delete("source");
+    } else {
+      url.searchParams.set("source", nextSource);
+    }
+    window.history.replaceState({}, "", url.toString());
+  }
+  syncSourceChrome();
+  refreshData();
+}
+
 // 9. Navigasi sidebar dan akses keyboard
-// Navigasi hanya mengubah tampilan; tidak mengirim perintah ke modem atau API.
 function initSidebar() {
   if (typeof window === "undefined" || !window.matchMedia) {
     return;
@@ -606,7 +848,6 @@ function initSidebar() {
     if (open) {
       sidebar.setAttribute("role", "dialog");
       sidebar.setAttribute("aria-modal", "true");
-      // Tunggu drawer terlihat sebelum memindahkan fokus keyboard.
       window.requestAnimationFrame(() => {
         if (open) {
           close.focus();
@@ -696,6 +937,9 @@ console.assert(
 );
 
 document.getElementById("refresh-button").addEventListener("click", refreshData);
+document.getElementById("source-hardware")?.addEventListener("click", () => switchSource("hardware"));
+document.getElementById("source-simulation")?.addEventListener("click", () => switchSource("simulation"));
+syncSourceChrome();
 refreshData();
 setInterval(refreshData, REFRESH_INTERVAL_MS);
 initSidebar();

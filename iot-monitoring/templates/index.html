@@ -1,5 +1,5 @@
 <!doctype html>
-{% set demo_mode = demo_mode | default(true) %}
+{% set demo_mode = demo_mode | default(false) %}
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='stitch-20261101') }}">
   <script src="{{ url_for('static', filename='js/script.js', v='stitch-20261101') }}" defer></script>
 </head>
-<body data-demo-mode="{{ 'true' if demo_mode else 'false' }}">
+<body data-demo-mode="{{ 'true' if demo_mode else 'false' }}" data-simulation-server="{{ 'true' if simulation else 'false' }}">
   {% macro icon(name) -%}
   <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     {% if name == 'node' %}<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4m6-4v4M9 17v4m6-4v4M3 9h4m-4 6h4m10-6h4m-4 6h4M10 10h4v4h-4z"/>
@@ -53,25 +53,32 @@
     <header class="site-header">
       <div class="header-heading">
         <button class="icon-button mobile-nav-toggle" id="mobile-nav-toggle" type="button" aria-label="Buka menu" aria-controls="app-sidebar" aria-expanded="false">{{ icon('menu') }}</button>
-        <div><p class="eyebrow">PUSAT PEMANTAUAN KUOTA SELULER</p><div class="title-row"><h1>Dashboard Monitoring</h1><span class="mode-label">{% if demo_mode %}DEMO · DATA DUMMY{% else %}DATA NODE{% endif %}</span></div><p class="page-subtitle">Konektivitas, sisa kuota, dan masa aktif paket data node IoT.</p></div>
+        <div><p class="eyebrow">PUSAT PEMANTAUAN KUOTA SELULER</p><div class="title-row"><h1>Dashboard Monitoring</h1><span class="mode-label" id="mode-badge">{% if demo_mode %}DEMO · DATA DUMMY{% else %}HARDWARE{% endif %}</span></div><p class="page-subtitle">Konektivitas, sisa kuota, dan masa aktif paket data node IoT.</p></div>
       </div>
       <div class="header-actions"><div class="last-received"><span class="field-label">Data terakhir diterima</span><p id="last-update">Belum ada data</p></div><button id="refresh-button" class="refresh-button" type="button" disabled>{{ icon('refresh') }}<span>Refresh tampilan</span></button></div>
     </header>
 
     <main class="shell" id="overview" tabindex="-1">
-      {% if demo_mode %}
-      <aside class="simulation-notice" aria-labelledby="demo-heading">{{ icon('info') }}<div><div class="notice-title"><h2 id="demo-heading">Hardware belum terhubung</h2><span class="simulation-label">{% if simulation %}SIMULASI{% else %}DEMO{% endif %}</span></div><p>Angka dan status berasal dari data dummy atau pengujian dashboard. Belum ada pembacaan langsung dari modem pada aplikasi ini.</p></div></aside>
-      {% endif %}
+      <aside class="simulation-notice" id="simulation-notice" aria-labelledby="demo-heading" {% if not demo_mode %}hidden{% endif %}>{{ icon('info') }}<div><div class="notice-title"><h2 id="demo-heading">{% if demo_mode %}Hardware belum terhubung{% else %}Mode Simulasi Aktif{% endif %}</h2><span class="simulation-label">{% if simulation %}SIMULASI{% elif demo_mode %}DEMO{% else %}SIMULASI{% endif %}</span></div><p id="simulation-notice-text">{% if demo_mode %}Angka dan status berasal dari data dummy atau pengujian dashboard. Belum ada pembacaan langsung dari modem pada aplikasi ini.{% else %}Menampilkan data uji dengan sumber simulation. Status perangkat hardware aktual tetap terpisah dan tidak terpengaruh.{% endif %}</p></div></aside>
       <noscript><p class="error-note">Aktifkan JavaScript untuk menampilkan data node. Menu navigasi tetap dapat digunakan.</p></noscript>
-      <div class="system-strip"><span>{{ icon('clock') }}Pembaruan otomatis <strong>10 detik</strong></span><span>Waktu ditampilkan dalam <strong>WIB</strong></span></div>
+      <div class="system-strip">
+        <span>{{ icon('clock') }}Pembaruan otomatis <strong>10 detik</strong></span>
+        <span>Waktu ditampilkan dalam <strong>WIB</strong></span>
+        {% if not simulation %}
+        <div class="source-switcher" role="group" aria-label="Sumber data dashboard">
+          <button type="button" class="source-btn is-active" id="source-hardware" data-source="hardware">Hardware</button>
+          <button type="button" class="source-btn" id="source-simulation" data-source="simulation">Simulasi</button>
+        </div>
+        {% endif %}
+      </div>
 
-      <!-- ID tetap menjadi penghubung antara HTML dan data dari API lama. -->
+      <!-- ID tetap menjadi penghubung antara HTML dan data dari API. -->
       <section class="dashboard-grid" aria-label="Ringkasan perangkat, jaringan, kuota, dan masa aktif">
         <article class="panel metric-card device-panel" aria-labelledby="device-heading">
           <div class="card-heading"><h2 id="device-heading">Status node</h2>{{ icon('node') }}</div>
           <p id="node-id" class="node-name">Memuat…</p>
-          <p class="status-line"><span id="device-status" class="badge text-bg-secondary">{% if demo_mode %}Hardware belum terhubung{% else %}Belum diketahui{% endif %}</span></p>
-          <dl class="device-fields"><div><dt>Target modem</dt><dd>A7670E</dd></div><div><dt>{% if demo_mode %}Sumber data{% else %}Koneksi{% endif %}</dt><dd>{% if demo_mode %}Dummy / pengujian{% else %}Heartbeat ≤ 180 dtk{% endif %}</dd></div></dl>
+          <p class="status-line"><span id="device-status" class="badge text-bg-secondary">{% if demo_mode %}Hardware belum terhubung{% else %}Belum pernah menerima data{% endif %}</span></p>
+          <dl class="device-fields"><div><dt>Target modem</dt><dd>A7670E</dd></div><div><dt>{% if demo_mode %}Sumber data{% else %}Koneksi{% endif %}</dt><dd id="connection-rule">{% if demo_mode %}Dummy / pengujian{% else %}Heartbeat ≤ 180 dtk{% endif %}</dd></div><div id="temp-row" hidden><dt>Suhu</dt><dd id="temperature">—</dd></div><div id="hum-row" hidden><dt>Kelembapan</dt><dd id="humidity">—</dd></div></dl>
           <p class="metric-description card-footnote">Status heartbeat dan hasil cek kuota ditampilkan secara terpisah.</p>
         </article>
         <article class="panel metric-card network-panel" aria-labelledby="network-heading">

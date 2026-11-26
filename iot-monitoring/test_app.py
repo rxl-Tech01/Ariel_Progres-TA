@@ -49,18 +49,22 @@ class AppTests(unittest.TestCase):
         for text in ("Dashboard Monitoring", '/static/css/style.css', '/static/js/script.js', 'aria-live="polite"'):
             self.assertIn(text, html)
         self.assertNotIn("{{", html)
-        self.assertIn("DEMO · DATA DUMMY", html)
-        self.assertIn("Hardware belum terhubung", html)
-        self.assertIn('data-demo-mode="true"', html)
-        self.assertIn("Riwayat data dummy", html)
+        self.assertIn("HARDWARE", html)
+        self.assertIn("Belum pernah menerima data", html)
+        self.assertIn('data-demo-mode="false"', html)
+        self.assertIn('id="source-hardware"', html)
+        self.assertIn('id="source-simulation"', html)
         self.assertIn("Tidak ada AT Command atau USSD yang dikirim", html)
         self.assertNotIn("test-token-only", html)
 
     def test_demo_presentation_does_not_change_api_or_database(self):
         self.assertEqual(self.post(self.initial_data).status_code, 200)
         original = self.database_path.read_bytes()
-        html = self.client.get("/").get_data(as_text=True)
-        self.assertIn("Hardware belum terhubung", html)
+        with patch.dict(app.config, DEMO_MODE=True, SIMULATION=False):
+            html = self.client.get("/").get_data(as_text=True)
+            self.assertIn("Hardware belum terhubung", html)
+            self.assertIn("DEMO · DATA DUMMY", html)
+            self.assertIn("Riwayat data dummy", html)
         self.assertEqual(self.latest()["status"], "Online")
         self.assertEqual(self.database_path.read_bytes(), original)
         with patch.dict(app.config, DEMO_MODE=False, SIMULATION=False):
@@ -264,7 +268,7 @@ class AppTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database_path)) as connection:
             rows = connection.execute("SELECT * FROM readings ORDER BY id").fetchall()
         self.assertEqual([row[:8] for row in rows[:2]], original)
-        self.assertTrue(all(row[8:] == (None, None, "unknown") for row in rows[:2]))
+        self.assertTrue(all(row[8:11] == (None, None, "unknown") for row in rows[:2]))
         self.assertIsNone(self.latest()["quota_checked_at"])
         with patch.dict(app.config, NODE_ID="NODE-OTHER"):
             self.assertEqual(self.latest()["quota"], 99)
